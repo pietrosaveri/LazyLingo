@@ -1,0 +1,37 @@
+# Chrome persistent session (contains cookies/login tokens — never commit)
+session/
+
+# Python virtual environments
+.venv/
+python/venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# Node modules
+node_modules/
+
+# Logs
+*.log
+longs.txt
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Screenshots / temp files
+*.png
+*.jpg
+*.jpeg
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
