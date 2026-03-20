@@ -10,6 +10,7 @@ Run directly:  python mcp_server.py
 
 import asyncio
 import base64
+import os
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
@@ -17,6 +18,9 @@ from playwright.async_api import async_playwright, BrowserContext, Page
 
 # Points at the session/ folder saved by login.js
 SESSION_DIR = str(Path(__file__).parent.parent / "session")
+
+# Set HEADLESS=true in CI / GitHub Actions
+HEADLESS = os.getenv("HEADLESS", "false").lower() == "true"
 
 mcp = FastMCP("duolingo")
 
@@ -34,7 +38,7 @@ async def get_page() -> Page:
         _playwright = await async_playwright().start()
         _context = await _playwright.chromium.launch_persistent_context(
             SESSION_DIR,
-            headless=False,
+            headless=HEADLESS,
             channel="chrome",
             args=[
                 "--start-maximized",
@@ -256,11 +260,13 @@ async def clear_answer() -> str:
 async def click_word_tile(word: str) -> str:
     """
     Click a word tile from the BOTTOM WORD BANK in sentence-building exercises.
-    Only clicks tiles that are in the bank (lower half of screen) — never touches
-    already-placed words in the answer area (clicking those would REMOVE them).
+    Only clicks tiles that are still in the bank — never touches already-placed words
+    in the answer area (clicking those would REMOVE them).
 
-    IMPORTANT: If there are duplicate words (e.g. two 'i' tiles), this picks the first
-    available one in the bank. Call get_answer_state() first if unsure what is placed.
+    Returns "ok (N remaining)" so you know how many copies of that word are still
+    available in the bank after this click.
+    - If N > 0 the word appears again in the bank and you may click it once more.
+    - If N = 0 all copies are placed — do NOT call click_word_tile for this word again.
 
     Example: to build "i capelli" → click_word_tile("i"), then click_word_tile("capelli")
     """
@@ -268,10 +274,68 @@ async def click_word_tile(word: str) -> str:
     page = await get_page()
 
     viewport = page.viewport_size or {"height": 800}
-    mid_y = viewport["height"] * 0.55  # only click tiles BELOW this line (the bank)
+    mid_y = viewport["height"] * 0.55  # fallback: only click tiles BELOW this line
 
     exact_pattern = _re.compile(rf"^{_re.escape(word)}$", _re.IGNORECASE)
 
+    async def _count_remaining_in_bank() -> int:
+        """Count how many copies of 'word' are still in the bank (not yet placed)."""
+        await page.wait_for_timeout(300)  # let DOM settle after click
+        total = 0
+        # Y-position is the only reliable signal: placed tiles move above mid_y
+        # even if they stay inside the same word-bank DOM container.
+        for loc in [
+            page.get_by_role("button", name=exact_pattern),
+            page.locator("button").filter(has_text=exact_pattern),
+        ]:
+            try:
+                for i in range(await loc.count()):
+                    t = loc.nth(i)
+                    if not await t.is_visible(timeout=200):
+                        continue
+                    box = await t.bounding_box()
+                    if box and (box["y"] + box["height"] / 2) >= mid_y:
+                        total += 1
+                if total > 0:
+                    return total
+            except Exception:
+                pass
+        return total
+
+    # ── Strategy 1: container-scoped search, but Y-position guards the click ──
+    bank_selectors = [
+        '[data-test="word-bank"]',
+        '[class*="wordBank"]',
+        '[class*="word-bank"]',
+        '[class*="WordBank"]',
+    ]
+    for sel in bank_selectors:
+        try:
+            container = page.locator(sel).first
+            if await container.count() == 0 or not await container.is_visible(timeout=300):
+                continue
+            for loc in [
+                container.get_by_role("button", name=exact_pattern),
+                container.locator("button").filter(has_text=exact_pattern),
+            ]:
+                count = await loc.count()
+                for i in range(count):
+                    tile = loc.nth(i)
+                    if not await tile.is_visible(timeout=400):
+                        continue
+                    box = await tile.bounding_box()
+                    if box is None:
+                        continue
+                    # Placed tiles are repositioned above mid_y — skip them
+                    if (box["y"] + box["height"] / 2) < mid_y:
+                        continue
+                    await tile.click()
+                    remaining = await _count_remaining_in_bank()
+                    return f"ok ({remaining} '{word}' remaining in bank)"
+        except Exception:
+            pass
+
+    # ── Strategy 2: Y-position fallback ───────────────────────────────────────
     candidates = [
         page.get_by_role("button", name=exact_pattern),
         page.locator("button").filter(has_text=exact_pattern),
@@ -288,13 +352,13 @@ async def click_word_tile(word: str) -> str:
                 if box is None:
                     continue
                 center_y = box["y"] + box["height"] / 2
-                # Only click if the tile is in the bank (lower half)
                 if center_y >= mid_y:
                     await tile.click()
-                    await page.wait_for_timeout(300)
-                    return "ok"
+                    remaining = await _count_remaining_in_bank()
+                    return f"ok ({remaining} '{word}' remaining in bank)"
         except Exception:
             pass
+
     return f"not_found: no tile with exact text '{word}' found in the word bank"
 
 
