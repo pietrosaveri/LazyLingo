@@ -21,85 +21,60 @@ import sys
 from collections import deque
 from pathlib import Path
 
+from dotenv import load_dotenv
+load_dotenv(Path(__file__).parent / ".env")
+
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from openai import OpenAI
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
+PROVIDER        = os.getenv("PROVIDER", "ollama")  # "ollama", "openai", or "lmstudio"
+
+# Ollama settings (used when PROVIDER=ollama)
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
-OLLAMA_MODEL    = os.getenv("OLLAMA_MODEL",    "qwen3.5:latest")
+OLLAMA_MODEL    = os.getenv("OLLAMA_MODEL",    "kimi-k2.5:cloud")
 OLLAMA_API_KEY  = os.getenv("OLLAMA_API_KEY",  "ollama")
-MAX_STEPS       = 150               # Hard safety limit to prevent infinite loops
+
+# OpenAI settings (used when PROVIDER=openai)
+OPENAI_API_KEY  = os.getenv("OPENAI_API_KEY",  "")
+OPENAI_MODEL    = os.getenv("OPENAI_MODEL",    "gpt-4o")
+
+# LM Studio settings (used when PROVIDER=lmstudio)
+LMSTUDIO_BASE_URL = os.getenv("LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
+LMSTUDIO_MODEL    = os.getenv("LMSTUDIO_MODEL",    "local-model")
+
+MAX_STEPS       = 300               # Hard safety limit to prevent infinite loops
 
 MCP_SERVER = Path(__file__).parent / "mcp_server.py"
 
 # ── System prompt ─────────────────────────────────────────────────────────────
 
-SYSTEM_PROMPT = """You are an autonomous agent playing Duolingo.
-The interface is in Italian. You are completing Spanish lessons.
+SYSTEM_PROMPT = """You are an autonomous agent completing Duolingo lessons. UI language: Italian. Target language: Spanish.
 
-STRICT DECISION FLOW — check in this exact order every step:
+ALWAYS CHECK FIRST (in order):
+1. Popup (CHIUDI / CONGRATULATI button)? → click_text() to dismiss.
+2. Audio exercise (speaker buttons as main content)? → skip_audio_exercise().
+3. Speaking/mic exercise? → skip_speaking_exercise().
+4. Treasure chest on learning path? → open_chest().
+5. INIZIA button? → click_text("INIZIA").
 
-1. POPUP visible (CHIUDI or CONGRATULATI button)?
-   → call click_text with "CHIUDI" or "CONGRATULATI"
+ANSWERING: Look at the screen, decide the correct answer, call the right tools.
+Key visual rule: word tiles at the bottom = word-bank → use click_word_tile(). Text box visible, no tiles = free text → use type_answer(). A grayed CONTROLLA with tiles present means you must click tiles first — do NOT call type_answer().
 
-2. TREASURE CHEST visible on the path?
-   → call open_chest()
-
-3. INIZIA button visible?
-   → call click_text with "INIZIA"
-
-4. AUDIO EXERCISE — blue speaker icon buttons are the main content?
-   → call skip_audio_exercise() immediately. Never attempt audio.
-
-5. SPEAKING EXERCISE — microphone prompt or 'ADESSO POSSO PARLARE' button visible?
-   → call skip_speaking_exercise() immediately. Never attempt speaking.
-
-6. MULTIPLE CHOICE with numbered cards (1, 2, 3)?
-   → call click_option_number(n) with the correct answer number.
-   → IMPORTANT: if the card is already highlighted with a blue/green border, it is ALREADY selected — do NOT click again, call submit_answer() instead.
-
-7. WORD BANK — tiles at the bottom to build a sentence?
-   → Decide the FULL correct sentence BEFORE touching any tile.
-   → call click_word_tile for each word IN ORDER, then call submit_answer.
-   → click_word_tile returns "ok (N 'word' remaining in bank)".
-     - N > 0 means that word still has copies in the bank — you may click it again if your sentence needs another copy.
-     - N = 0 means all copies are placed — do NOT call click_word_tile for that word again.
-   → IMPORTANT: click_word_tile only picks from the bottom bank — it will NOT touch already-placed words.
-     Clicking a word that is already in the answer area would REMOVE it — the tool prevents this, but do not try.
-   → If you placed words in the wrong order, call clear_answer() ONCE to reset, then re-place ALL words in the correct order, then call submit_answer immediately.
-   → NEVER call clear_answer more than once between submits.
-   → After placing the last word (N = 0 for all needed words), the very next call MUST be submit_answer.
-
-7b. "SELEZIONA LA PAROLA ESATTA" — fill-in-the-blank with 2-3 word options at the bottom?
-   → First check: is the blank already filled? (i.e. a word already appears inside the blank slot in the sentence)
-     → YES: the word is placed, do NOT click any tile — call submit_answer() immediately.
-     → NO: pick the correct word and call click_word_tile, then call submit_answer.
-
-8. TEXT INPUT — a blank text field to type into?
-   → call type_answer with the correct translation, then call submit_answer.
-
-9. CONTROLLA button visible?
-   → call submit_answer()
-
-10. AVANTI or CONTINUA button visible?
-    → call click_text with "AVANTI" or "CONTINUA" (whichever is shown)
-
-11. Only icons, no text buttons?
-    → call get_aria_labels() to discover clickable elements, then click_aria_label.
+BATCH ALL CALLS IN ONE RESPONSE — never one tile at a time:
+- Word-bank: decide full sentence, return ALL click_word_tile calls + submit_answer() together.
+- Multiple-choice: click_option_number(n) + submit_answer() together.
+- Free text: type_answer(text) + submit_answer() together.
+- CONTROLLA active: submit_answer(). CONTINUA visible: click_text("CONTINUA").
+- Unknown buttons: get_aria_labels() then click_aria_label().
 
 RULES:
-- A screenshot of the current screen is provided automatically at each step — do NOT call get_screenshot(). Focus directly on the correct action.
-- You have conversation history covering the current exercise. Use it to know what you have already done and avoid repeating work.
-- Dismiss ALL popups immediately before doing anything else.
-- ALWAYS skip audio and speaking exercises — never attempt them.
-- After skip_audio_exercise or skip_speaking_exercise succeeds, the NEXT action must be click_text("AVANTI") or click_text("CONTINUA") or submit_answer() — never call a skip tool twice in a row.
-- After click_option_number succeeds, the NEXT action must be submit_answer() — a highlighted card means selection is done, never click an option twice.
-- After all word tiles are placed, call submit_answer() — never click the same tile twice.
-- For word bank: figure out the correct Spanish/Italian translation before clicking tiles.
-- After submitting an answer you will see AVANTI or CONTINUA (correct) or a red correction — always click whichever advance button is shown to continue.
-- When the lesson ends (XP celebration screen appears), call get_url(). If URL contains /learn, the task is complete — stop.
+- Never call get_screenshot().
+- CONTINUA after submit is auto-clicked — do NOT call it yourself.
+- Never repeat skip_audio_exercise or skip_speaking_exercise twice in a row.
+- XP celebration screen: call get_url(); if /learn → stop.
 """
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -122,7 +97,7 @@ def mcp_tools_to_openai(tools) -> list[dict]:
 
 
 def build_vision_message_first(b64_png: str) -> dict:
-    """First screenshot of a new exercise — ask the model to analyse and plan."""
+    """First screenshot of a new exercise — ask the model to analyse, plan, and batch all calls."""
     return {
         "role": "user",
         "content": [
@@ -134,7 +109,8 @@ def build_vision_message_first(b64_png: str) -> dict:
                 "type": "text",
                 "text": (
                     "New screen. Identify the exercise type, decide your full answer, "
-                    "then call the correct tool to begin."
+                    "then return ALL required tool calls for this exercise in this single response. "
+                    "Do not wait for intermediate results."
                 ),
             },
         ],
@@ -142,7 +118,7 @@ def build_vision_message_first(b64_png: str) -> dict:
 
 
 def build_vision_message_update(b64_png: str) -> dict:
-    """Screen changed mid-exercise — continue executing the plan."""
+    """Screen changed mid-exercise — re-evaluate and batch remaining calls."""
     return {
         "role": "user",
         "content": [
@@ -152,7 +128,10 @@ def build_vision_message_update(b64_png: str) -> dict:
             },
             {
                 "type": "text",
-                "text": "Screen updated. Continue executing your plan — call the next tool.",
+                "text": (
+                    "Screen updated. Re-evaluate and return ALL remaining tool calls "
+                    "for this exercise in this single response."
+                ),
             },
         ],
     }
@@ -233,7 +212,15 @@ def _log_exercise_memory(messages: list[dict]) -> None:
 # ── Agent loop ────────────────────────────────────────────────────────────────
 
 async def run_agent(session: ClientSession) -> None:
-    ollama = OpenAI(base_url=OLLAMA_BASE_URL, api_key=OLLAMA_API_KEY)
+    if PROVIDER == "openai":
+        client = OpenAI(api_key=OPENAI_API_KEY)
+        model  = OPENAI_MODEL
+    elif PROVIDER == "lmstudio":
+        client = OpenAI(base_url=LMSTUDIO_BASE_URL, api_key="lm-studio")
+        model  = LMSTUDIO_MODEL
+    else:
+        client = OpenAI(base_url=OLLAMA_BASE_URL, api_key=OLLAMA_API_KEY)
+        model  = OLLAMA_MODEL
 
     # Load tools from MCP server and convert to OpenAI format
     tools_result = await session.list_tools()
@@ -259,32 +246,45 @@ async def run_agent(session: ClientSession) -> None:
     # This lets the model remember its plan and what it has already placed/clicked.
     exercise_messages: list[dict] = []
     last_screenshot_hash: str | None = None  # Detect unchanged screens
+    _skip_next_image: bool = False  # True after tile-only ops — no re-screenshot needed
 
     while step < MAX_STEPS:
         step += 1
         print(f"\n─── Step {step} ───────────────────────────────────────")
 
-        # 1. Take a screenshot
-        screenshot_result = await session.call_tool("get_screenshot", {})
-        b64 = screenshot_result.content[0].text
-        current_hash = hashlib.md5(b64.encode()).hexdigest()
-
-        # 2. Build user turn — only send a new image when the screen actually changed
-        if current_hash != last_screenshot_hash:
-            screenshot_flag = "📸 NEW screenshot"
-            if not exercise_messages:
-                user_msg = build_vision_message_first(b64)
-                print("[agent] [new exercise context started]")
-            else:
-                user_msg = build_vision_message_update(b64)
-            last_screenshot_hash = current_hash
-        else:
-            screenshot_flag = "♻️  CACHED screenshot (no image sent)"
-            # Screen unchanged — skip the image to save tokens & avoid re-solving
+        # 1. Take a screenshot — suppressed mid-tile-placement to save tokens & keep focus
+        if _skip_next_image and exercise_messages:
+            screenshot_flag = "⏭️  SKIPPED (mid tile-placement — no new image)"
             user_msg = {
                 "role": "user",
-                "content": "Screen is unchanged. Continue executing your plan — call the next tool.",
+                "content": (
+                    "A tile was just placed. "
+                    "Return ALL remaining click_word_tile calls for the complete answer, "
+                    "then submit_answer — ALL in this ONE response."
+                ),
             }
+            _skip_next_image = False
+        else:
+            _skip_next_image = False
+            screenshot_result = await session.call_tool("get_screenshot", {})
+            b64 = screenshot_result.content[0].text
+            current_hash = hashlib.md5(b64.encode()).hexdigest()
+
+            # 2. Build user turn — only send a new image when the screen actually changed
+            if current_hash != last_screenshot_hash:
+                screenshot_flag = "📸 NEW screenshot"
+                if not exercise_messages:
+                    user_msg = build_vision_message_first(b64)
+                    print("[agent] [new exercise context started]")
+                else:
+                    user_msg = build_vision_message_update(b64)
+                last_screenshot_hash = current_hash
+            else:
+                screenshot_flag = "♻️  CACHED screenshot (no image sent)"
+                user_msg = {
+                    "role": "user",
+                    "content": "Screen is unchanged. Continue executing your plan — call the next tool.",
+                }
 
         exercise_messages.append(user_msg)
 
@@ -298,17 +298,17 @@ async def run_agent(session: ClientSession) -> None:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}] + _strip_historical_images(exercise_messages)
 
         try:
-            response = ollama.chat.completions.create(
-                model=OLLAMA_MODEL,
+            response = client.chat.completions.create(
+                model=model,
                 messages=messages,
                 tools=openai_tools,
                 tool_choice="auto",
                 temperature=0.1,
             )
         except Exception as e:
-            print(f"[agent] Ollama error: {e}")
+            print(f"[agent] LLM error: {e}")
             exercise_messages.pop()  # Remove uncommitted user message
-            await asyncio.sleep(2)
+            await asyncio.sleep(1)
             continue
 
         msg = response.choices[0].message
@@ -329,15 +329,43 @@ async def run_agent(session: ClientSession) -> None:
             ]
         exercise_messages.append(assistant_entry)
 
-        # 5a. No tool call
+        # 5a. No tool call — but check for Mistral-style inline format:
+        #   [TOOL_CALLS]func_name[ARGS]{...}   (emitted by many LM Studio models)
         if not msg.tool_calls:
-            print(f"[agent] No tool call. Model says: {msg.content}")
-            consecutive_no_tool += 1
-            if consecutive_no_tool >= 3:
-                print("[agent] Model stuck — 3 steps without tool calls. Stopping.")
-                break
-            await asyncio.sleep(1)
-            continue
+            import re as _re
+            _content = msg.content or ""
+            # Match one or more: [TOOL_CALLS]name[ARGS]{...}
+            _inline_calls = _re.findall(
+                r'\[TOOL_CALLS\]\s*(\w+)\s*\[ARGS\]\s*(\{[^}]*\}|\[\])',
+                _content,
+            )
+            if _inline_calls:
+                print(f"[agent] Detected inline tool-call format (Mistral-style): {_inline_calls}")
+                # Synthesise fake tool_calls list so the execution branch below can run
+                import types as _types
+                _fake_calls = []
+                for _idx, (_fn, _fa) in enumerate(_inline_calls):
+                    _tc = _types.SimpleNamespace(
+                        id=f"inline_{step}_{_idx}",
+                        function=_types.SimpleNamespace(name=_fn, arguments=_fa),
+                    )
+                    _fake_calls.append(_tc)
+                msg = _types.SimpleNamespace(
+                    content=_content,
+                    tool_calls=_fake_calls,
+                )
+            else:
+                print(f"[agent] No tool call. Model says: {_content}")
+                consecutive_no_tool += 1
+                if consecutive_no_tool >= 3:
+                    # Reset exercise context so the model gets a clean fresh look
+                    print("[agent] Model stuck — resetting exercise context and retrying")
+                    exercise_messages = []
+                    last_screenshot_hash = None
+                    _skip_next_image = False
+                    consecutive_no_tool = 0
+                await asyncio.sleep(0.3)
+                continue
 
         consecutive_no_tool = 0
 
@@ -364,6 +392,17 @@ async def run_agent(session: ClientSession) -> None:
             print(f"[agent]   ← {result_text[:200]}")
             last_tool_called = actual_name
 
+            # Track whether to skip the next screenshot (tile-only ops don't need re-analysis)
+            _TILE_OPS   = {"click_word_tile", "clear_answer"}
+            _RESET_SKIP = {"submit_answer", "click_text", "click_aria_label", "press_key",
+                           "type_answer", "click_option_number",
+                           "open_chest", "skip_audio_exercise", "skip_speaking_exercise"}
+            if actual_name in _TILE_OPS:
+                _skip_next_image = True
+            elif actual_name in _RESET_SKIP:
+                _skip_next_image = False
+            # get_aria_labels and similar read-only tools leave the flag unchanged
+
             # Record tool result in exercise history
             tool_content = result_text
             if actual_name != name:
@@ -373,6 +412,26 @@ async def run_agent(session: ClientSession) -> None:
                 "tool_call_id": tool_call.id,
                 "content": tool_content,
             })
+
+            # ── Auto-advance after skip tools ─────────────────────────────────
+            # Skipping audio/speaking always requires AVANTI/CONTINUA next.
+            # Doing it here avoids an entire LLM round-trip + screenshot call.
+            if actual_name in skip_tools and result_text.startswith("ok"):
+                await asyncio.sleep(0.4)
+                for adv_text in ("CONTINUA", "submit_answer"):
+                    if adv_text == "submit_answer":
+                        adv_result = await session.call_tool("submit_answer", {})
+                    else:
+                        adv_result = await session.call_tool("click_text", {"text": adv_text})
+                    adv_out = adv_result.content[0].text if adv_result.content else ""
+                    print(f"[agent] [auto-advance] {adv_text} ← {adv_out[:100]}")
+                    if adv_out.startswith("ok"):
+                        last_tool_called = "click_text"
+                        exercise_messages = []
+                        last_screenshot_hash = None
+                        print("[agent] [exercise context reset — new question]")
+                        break
+            # ─────────────────────────────────────────────────────────────────
 
             # ── Word-bank loop detection ──────────────────────────────────────
             # Include the word argument for click_word_tile so clicking different
@@ -406,6 +465,29 @@ async def run_agent(session: ClientSession) -> None:
                 word_bank_ops = 0
             # ─────────────────────────────────────────────────────────────────
 
+            # ── Auto-advance after submit_answer ──────────────────────────────
+            # After CONTROLLA the page always shows CONTINUA (or AVANTI).
+            # Try clicking it immediately without a full LLM round-trip.
+            # If neither button is found we do NOT reset context — the agent
+            # will pick up on the next step normally (safe fallback).
+            if actual_name == "submit_answer" and result_text.startswith("ok"):
+                await asyncio.sleep(0.4)
+                _auto_advanced = False
+                for adv_text in ("CONTINUA",):
+                    adv_result = await session.call_tool("click_text", {"text": adv_text})
+                    adv_out = adv_result.content[0].text if adv_result.content else ""
+                    print(f"[agent] [auto-advance] {adv_text} ← {adv_out[:100]}")
+                    if adv_out.startswith("ok"):
+                        last_tool_called = "click_text"
+                        exercise_messages = []
+                        last_screenshot_hash = None
+                        print("[agent] [exercise context reset — new question]")
+                        _auto_advanced = True
+                        break
+                if not _auto_advanced:
+                    print("[agent] [auto-advance] no button found — falling back to agent")
+            # ─────────────────────────────────────────────────────────────────
+
             # Lesson completion check
             if actual_name == "get_url" and "/learn" in result_text and step > 5:
                 print("\n[agent] Back on /learn — lesson completed! Stopping.")
@@ -415,18 +497,18 @@ async def run_agent(session: ClientSession) -> None:
             _advance_text = actual_args.get("text", "").lower()
             if (
                 actual_name == "click_text"
-                and ("avanti" in _advance_text or "continua" in _advance_text)
+                and "continua" in _advance_text
                 and result_text.startswith("ok")
             ):
                 exercise_messages = []
                 last_screenshot_hash = None
                 print("[agent] [exercise context reset — new question]")
 
-            if actual_name in single_shot_tools and result_text.startswith("ok"):
-                await asyncio.sleep(1.5)
+            if actual_name in single_shot_tools and result_text.startswith("ok") and actual_name not in skip_tools:
+                await asyncio.sleep(0.4)
 
         # Small pause between steps so the page can animate/settle
-        await asyncio.sleep(0.8)
+        await asyncio.sleep(0.15)
 
     print(f"\n[agent] Reached max steps ({MAX_STEPS}). Stopping.")
 
@@ -435,8 +517,10 @@ async def run_agent(session: ClientSession) -> None:
 
 async def main() -> None:
     print(f"[agent] Duolingo Vision Agent")
-    print(f"[agent] Model : {OLLAMA_MODEL}")
-    print(f"[agent] Server: {MCP_SERVER}\n")
+    print(f"[agent] Provider: {PROVIDER}")
+    _model_display = {"openai": OPENAI_MODEL, "lmstudio": LMSTUDIO_MODEL}.get(PROVIDER, OLLAMA_MODEL)
+    print(f"[agent] Model   : {_model_display}")
+    print(f"[agent] Server  : {MCP_SERVER}\n")
 
     server_params = StdioServerParameters(
         command=sys.executable,
