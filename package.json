@@ -1,7 +1,7 @@
 {
-  "name": "duolingo-bot",
+  "name": "LazyLingo",
   "version": "1.0.0",
-  "description": "Duolingo automation bot with persistent Google login session",
+  "description": "Autonomous AI agent to daily solve your Duolingo lessons",
   "type": "module",
   "scripts": {
     "login": "node login.js",

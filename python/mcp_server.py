@@ -366,7 +366,9 @@ async def click_word_tile(word: str) -> str:
 async def type_answer(text: str) -> str:
     """
     Clear the active text input field and type the given answer.
-    Use for free-text translation exercises where you must type the answer.
+    ONLY use this when there is a visible <textarea> or text box on screen AND
+    there are NO word tile buttons at the bottom of the screen.
+    If word tiles are visible at the bottom, use click_word_tile() instead — do NOT call this.
     After this, call submit_answer() to confirm.
     """
     page = await get_page()
