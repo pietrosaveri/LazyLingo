@@ -271,95 +271,99 @@ async def click_word_tile(word: str) -> str:
     Example: to build "i capelli" → click_word_tile("i"), then click_word_tile("capelli")
     """
     import re as _re
+
     page = await get_page()
-
     viewport = page.viewport_size or {"height": 800}
-    mid_y = viewport["height"] * 0.55  # fallback: only click tiles BELOW this line
+    mid_y = viewport["height"] * 0.55  # word-bank tiles should be below this line
+    target = " ".join(word.split()).casefold()
 
-    exact_pattern = _re.compile(rf"^{_re.escape(word)}$", _re.IGNORECASE)
+    try:
+        timeout_s = float(os.getenv("CLICK_WORD_TILE_TIMEOUT_SECONDS", "3.0"))
+    except ValueError:
+        timeout_s = 3.0
+    timeout_s = max(0.5, min(timeout_s, 10.0))
+
+    def _norm(text: str) -> str:
+        return " ".join(text.split()).casefold()
+
+    async def _snapshot_buttons() -> list[dict]:
+        """Single DOM snapshot of visible button-like elements with center coordinates."""
+        try:
+            return await page.locator("button, [role='button']").evaluate_all(
+                """(els) => {
+                    const out = [];
+                    for (const el of els) {
+                        try {
+                            const rect = el.getBoundingClientRect();
+                            if (!rect || rect.width < 2 || rect.height < 2) continue;
+                            const style = window.getComputedStyle(el);
+                            if (style.display === "none" || style.visibility === "hidden") continue;
+                            if (style.opacity === "0") continue;
+                            const txt = (el.innerText || el.textContent || "")
+                                .replace(/\\s+/g, " ")
+                                .trim();
+                            if (!txt) continue;
+                            out.push({
+                                text: txt,
+                                x: rect.left + rect.width / 2,
+                                y: rect.top + rect.height / 2,
+                            });
+                        } catch (_) {}
+                    }
+                    return out;
+                }"""
+            )
+        except Exception:
+            return []
 
     async def _count_remaining_in_bank() -> int:
-        """Count how many copies of 'word' are still in the bank (not yet placed)."""
-        await page.wait_for_timeout(300)  # let DOM settle after click
-        total = 0
-        # Y-position is the only reliable signal: placed tiles move above mid_y
-        # even if they stay inside the same word-bank DOM container.
-        for loc in [
-            page.get_by_role("button", name=exact_pattern),
-            page.locator("button").filter(has_text=exact_pattern),
-        ]:
+        entries = await _snapshot_buttons()
+        return sum(1 for e in entries if _norm(e["text"]) == target and e["y"] >= mid_y)
+
+    async def _run_fast() -> str:
+        # Fast path: choose exact matching tile from snapshot (bottom-most copy in bank).
+        for _ in range(4):
+            entries = await _snapshot_buttons()
+            matches = [e for e in entries if _norm(e["text"]) == target and e["y"] >= mid_y]
+            if matches:
+                tile = max(matches, key=lambda e: e["y"])
+                await page.mouse.click(tile["x"], tile["y"])
+                await page.wait_for_timeout(80)
+                remaining = await _count_remaining_in_bank()
+                return f"ok ({remaining} '{word}' remaining in bank)"
+            await page.wait_for_timeout(90)
+
+        # Lightweight fallback: role-based search with tiny per-node timeouts.
+        exact_pattern = _re.compile(rf"^{_re.escape(word)}$", _re.IGNORECASE)
+        locator = page.get_by_role("button", name=exact_pattern)
+        count = await locator.count()
+        for i in range(count - 1, -1, -1):
+            tile = locator.nth(i)
             try:
-                for i in range(await loc.count()):
-                    t = loc.nth(i)
-                    if not await t.is_visible(timeout=200):
-                        continue
-                    box = await t.bounding_box()
-                    if box and (box["y"] + box["height"] / 2) >= mid_y:
-                        total += 1
-                if total > 0:
-                    return total
-            except Exception:
-                pass
-        return total
-
-    # ── Strategy 1: container-scoped search, but Y-position guards the click ──
-    bank_selectors = [
-        '[data-test="word-bank"]',
-        '[class*="wordBank"]',
-        '[class*="word-bank"]',
-        '[class*="WordBank"]',
-    ]
-    for sel in bank_selectors:
-        try:
-            container = page.locator(sel).first
-            if await container.count() == 0 or not await container.is_visible(timeout=300):
-                continue
-            for loc in [
-                container.get_by_role("button", name=exact_pattern),
-                container.locator("button").filter(has_text=exact_pattern),
-            ]:
-                count = await loc.count()
-                for i in range(count):
-                    tile = loc.nth(i)
-                    if not await tile.is_visible(timeout=400):
-                        continue
-                    box = await tile.bounding_box()
-                    if box is None:
-                        continue
-                    # Placed tiles are repositioned above mid_y — skip them
-                    if (box["y"] + box["height"] / 2) < mid_y:
-                        continue
-                    await tile.click()
-                    remaining = await _count_remaining_in_bank()
-                    return f"ok ({remaining} '{word}' remaining in bank)"
-        except Exception:
-            pass
-
-    # ── Strategy 2: Y-position fallback ───────────────────────────────────────
-    candidates = [
-        page.get_by_role("button", name=exact_pattern),
-        page.locator("button").filter(has_text=exact_pattern),
-        page.locator('[role="button"]').filter(has_text=exact_pattern),
-    ]
-    for locator in candidates:
-        try:
-            count = await locator.count()
-            for i in range(count):
-                tile = locator.nth(i)
-                if not await tile.is_visible(timeout=500):
+                if not await tile.is_visible(timeout=80):
                     continue
                 box = await tile.bounding_box()
                 if box is None:
                     continue
                 center_y = box["y"] + box["height"] / 2
-                if center_y >= mid_y:
-                    await tile.click()
-                    remaining = await _count_remaining_in_bank()
-                    return f"ok ({remaining} '{word}' remaining in bank)"
-        except Exception:
-            pass
+                if center_y < mid_y:
+                    continue
+                await tile.click(timeout=250)
+                await page.wait_for_timeout(80)
+                remaining = await _count_remaining_in_bank()
+                return f"ok ({remaining} '{word}' remaining in bank)"
+            except Exception:
+                continue
 
-    return f"not_found: no tile with exact text '{word}' found in the word bank"
+        return f"not_found: no tile with exact text '{word}' found in the word bank"
+
+    try:
+        return await asyncio.wait_for(_run_fast(), timeout=timeout_s)
+    except asyncio.TimeoutError:
+        return (
+            f"not_found: timed out after {timeout_s:.1f}s while searching "
+            f"for '{word}' in the word bank"
+        )
 
 
 @mcp.tool()
@@ -391,12 +395,15 @@ async def submit_answer() -> str:
     page = await get_page()
     controlla = page.get_by_text("CONTROLLA", exact=False).first
     try:
-        if await controlla.is_visible(timeout=2000):
+        if await controlla.is_visible(timeout=1200):
             await controlla.click()
             return "ok: clicked CONTROLLA"
     except Exception:
         pass
-    await page.keyboard.press("Enter")
+    # Use low-level key events to avoid Playwright action auto-waiting on navigation.
+    await page.keyboard.down("Enter")
+    await page.keyboard.up("Enter")
+    await page.wait_for_timeout(80)
     return "ok: pressed Enter"
 
 
