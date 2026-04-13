@@ -37,13 +37,19 @@ def _post(payload: dict) -> None:
     req = urllib.request.Request(
         WEBHOOK_URL,
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "DiscordBot (https://github.com/pietrosaveri/LazyLingo, 1.0)",
+        },
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             if resp.status not in (200, 204):
                 print(f"[notifier] Discord returned HTTP {resp.status}")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        print(f"[notifier] Discord HTTP {e.code}: {body}")
     except urllib.error.URLError as e:
         print(f"[notifier] Could not send Discord notification: {e}")
 
