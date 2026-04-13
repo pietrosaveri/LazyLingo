@@ -227,6 +227,10 @@ def _save_ui_observations(client: OpenAI, model: str, messages: list[dict]) -> N
         # Strip markdown fences if present
         if raw.startswith("```"):
             raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+        # If the model returned prose (not pure JSON), extract the {...} block
+        if not raw.startswith("{"):
+            m = re.search(r"\{.*\}", raw, re.DOTALL)
+            raw = m.group(0) if m else ""
         if not raw:
             return
         data = json.loads(raw)
