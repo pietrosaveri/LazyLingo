@@ -25,10 +25,6 @@ longs.txt
 .DS_Store
 Thumbs.db
 
-# Screenshots / temp files
-*.png
-*.jpg
-*.jpeg
 
 # Editor
 .vscode/
