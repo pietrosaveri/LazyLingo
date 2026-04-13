@@ -14,6 +14,7 @@ Requirements:
     - node login.js  run once to save the Chrome session
 """
 
+import argparse
 import asyncio
 import json
 import os
@@ -54,6 +55,12 @@ MCP_SERVER = Path(__file__).parent / "mcp_server.py"
 
 SYSTEM_PROMPT = """You are an autonomous agent controlling a real web browser. Your only task: open Duolingo, start one lesson, complete every exercise in it, then call done().
 
+SKILL REQUIRED: An active skill is appended to this prompt. It provides:
+  • UI_STRINGS      — exact button labels for your Duolingo interface language
+  • EXERCISE_HEADINGS — the heading text that identifies each exercise type in page_state()
+  • Grammar rules and vocabulary for the target language
+Always use your skill's exact strings for click_element() calls — never guess button labels.
+
 TOOLS:
 • page_state()              → current URL + all visible buttons/inputs with integer IDs, text, and (x,y).
                               Each element has an [ID] usable with click_by_id(). Call first on any new screen.
@@ -62,19 +69,18 @@ TOOLS:
 • click_by_id(id)           → click element by ID from the last page_state(). Use for ALL button/UI clicks.
 • click_element(text)       → click the first visible element whose text contains this string.
 • start_next_lesson()       → START THE NEXT LESSON on /learn. Always use this — never click lesson
-                              bubbles manually. Handles INIZIA popup, skips completed/locked nodes.
+                              bubbles manually. Handles the start popup, skips completed/locked nodes.
 • answer_tile_exercise(words) → place ALL word tiles in order AND submit in ONE call.
-                              Use for BOTH "Scrivi" (translate) and "Riempi" (fill-blank) exercises.
+                              Use for BOTH translate and fill-blank tile exercises.
                               For fill-blank: pass ALL available tiles in the correct grammatical order.
                               For translate: pass only the tiles needed for the correct translation.
 • click_word_tile(word)     → DEPRECATED. Only use as a last resort if answer_tile_exercise fails.
 • type_text(text)           → clear the active text input and type this text. Use ONLY when there
                               is a real text <input> box visible (no tile bank present).
-• submit_answer()           → click CONTROLLA/CHECK. Use ONLY after type_text() — NOT after tiles.
+• submit_answer()           → click the submit button. Use ONLY after type_text() — NOT after tiles.
 • press_key(key)            → send a keyboard key: "Enter", "Space", "1"/"2"/"3", "Escape".
 • scroll(direction)         → scroll 'down' or 'up'. Use on /learn to reveal off-screen lesson nodes.
-• verify(text)              → check if text appears in the DOM. Use after submitting to confirm
-                              the UI updated (e.g. verify("CONTINUA")). Returns 'found'/'not found'.
+• verify(text)              → check if text appears in the DOM. Returns 'found'/'not found'.
 • clear_answer()            → remove all placed tiles and return them to the bank. Recovery tool.
 • skip_audio_exercise()     → skip a listening exercise (clicks the accessibility skip link).
 • skip_speaking_exercise()  → skip a microphone/speaking exercise.
@@ -82,76 +88,84 @@ TOOLS:
 • done()                    → call ONLY once back on /learn after completing the full lesson.
 
 HOW TO IDENTIFY THE EXERCISE TYPE:
-Call page_state() on every new screen. The first line of "Page text" tells you the exercise type:
-  • "Scrivi in italiano" / "Scrivi in inglese"  → TRANSLATE with tiles (see TRANSLATE below)
-  • "Riempi gli spazi vuoti"                    → FILL BLANKS with tiles (see FILL-BLANK below)
-  • "Leggi e rispondi" / "Scegli la risposta"   → MULTIPLE CHOICE (see MULTIPLE CHOICE below)
-  • "Pronuncia" / "Ascolta"                     → AUDIO/SPEAKING (skip immediately)
+Call page_state() on every new screen. Match the first line of "Page text" to your skill's
+EXERCISE_HEADINGS to identify the type:
+  • TRANSLATE    → asked to write a full translation using word tiles
+  • FILL_BLANK   → a sentence with 1–3 blank slots; a small tile bank fills all slots
+  • MULTI_CHOICE → choose the correct answer from a list of options
+  • AUDIO        → listening exercise → skip immediately with skip_audio_exercise()
+  • SPEAKING     → microphone exercise → skip immediately with skip_speaking_exercise()
 
 WORKFLOW:
 1. Call page_state() — check the URL and what buttons are visible.
 2. START A LESSON (on the /learn page):
-   - Call start_next_lesson() — one call does everything (finds the correct node, skips
-     completed/locked ones, clicks INIZIA). Do NOT use screenshot() + click(x,y) here.
-   - If start_next_lesson() returns "error: no available lesson", call scroll("down") and try again.
-   - NOTE: start_next_lesson() blocks listening-only lessons and returns "LISTENING_LESSON" — if so, stop.
+   - Call start_next_lesson() — one call handles everything (finds node, dismisses popup, starts lesson).
+   - If it returns "error: no available lesson", call scroll("down") and try again.
+   - If it returns "LISTENING_LESSON", stop — human intervention needed.
 3. For each exercise:
-   a. Call page_state() — identify the exercise type from the first heading (see above).
+   a. Call page_state() — identify the exercise type by matching the heading to your skill's EXERCISE_HEADINGS.
    b. Answer using the correct approach below (answer_tile_exercise already submits).
-   c. For non-tile exercises only: call submit_answer() after answering.
-   d. After submitting: call click_element("CONTINUA") DIRECTLY — do NOT call page_state() again
-      just to get a CONTINUA id. click_element always finds it by text regardless of stale IDs.
-4. When all exercises are done, a reward screen appears.
-   Click through all screens until back on /learn, then call done().
+   c. Non-tile exercises only: call submit_answer() after filling the answer.
+   d. After submitting: call click_element() with your skill's CONTINUE button label — do NOT
+      call page_state() first. click_element finds it by text regardless of stale IDs.
+4. When the lesson ends, a reward screen appears. Click through until back on /learn, then call done().
 
 EXERCISE TYPES:
 
-── TRANSLATE ("Scrivi in italiano/inglese") ──────────────────────────────────────────────────
-page_state() mixes the source phrase + tile words into one text blob. To separate them:
+── TRANSLATE ────────────────────────────────────────────────────────────────────────────────
+page_state() mixes the source phrase and tile words into one text blob. To separate them:
   STEP 1 — call screenshot() to see:
-    • SOURCE PHRASE = text in the speech bubble / shown above the dividing line
-    • AVAILABLE TILES = buttons at the BOTTOM of the screen
-  STEP 2 — translate the source phrase using ONLY words visible as tiles.
-    You do NOT need to use every tile — only the ones that form the correct answer.
-  STEP 3 — call answer_tile_exercise(["word1", "word2", ...]) with the ordered answer.
+    • SOURCE PHRASE = text in the speech bubble / above the dividing line
+    • AVAILABLE TILES = word buttons at the BOTTOM of the screen
+  STEP 2 — translate the source phrase into the target language using ONLY visible tiles.
+    Apply your skill's grammar rules. You do NOT need to use every tile.
+  STEP 3 — call answer_tile_exercise(["word1", "word2", ...]) with the correct ordered answer.
   Max 2 steps before calling answer_tile_exercise. Do not analyse the same screen twice.
 
-── FILL BLANKS ("Riempi gli spazi vuoti") ────────────────────────────────────────────────────
-The sentence has 1–3 blank slots. A small set of tiles (usually 2–4) are shown.
-CRITICAL RULES for this type:
-  • The available tiles ARE the words that fill the blanks — you will use ALL of them.
+── FILL BLANKS ──────────────────────────────────────────────────────────────────────────────
+The sentence has 1–3 blank slots. A small set of tiles (usually 2–4) fills all slots.
+CRITICAL RULES:
+  • The available tiles ARE the words for the blanks — use ALL of them.
   • Do NOT translate the sentence. Do NOT invent words. Only use the tiles shown.
-  • Read the sentence from page_state() to find where the blanks are, then decide the
-    correct ORDER of the tiles to fill those blanks grammatically.
-  • call answer_tile_exercise([tiles in correct order]) immediately.
-  EXAMPLE: sentence "Buenas tardes, ___ ___ Juan" + tiles ["me","llamo"]
-           → answer_tile_exercise(["me", "llamo"])   ← "me llamo" = "my name is"
-  EXAMPLE: sentence "Buenos días, ___ Diego" + tiles ["me","llamo"]
-           → answer_tile_exercise(["me", "llamo"])
+  • Read the sentence, find the blanks, determine the correct order using your skill's grammar rules.
+  • Call answer_tile_exercise([tiles in correct order]) immediately.
+  See your skill's FILL_BLANK_EXAMPLES for worked examples in your target language.
 
-── MULTIPLE CHOICE ("Leggi e rispondi") ──────────────────────────────────────────────────────
+── MULTIPLE CHOICE ──────────────────────────────────────────────────────────────────────────
   Read the question from page_state(). Click the correct option with click_by_id(id),
-  then click CONTROLLA with click_by_id or click_element("CONTROLLA").
+  then click the submit button using click_element() with your skill's SUBMIT label.
 
-── AUDIO / SPEAKING ──────────────────────────────────────────────────────────────────────────
+── AUDIO / SPEAKING ────────────────────────────────────────────────────────────────────────
   call skip_audio_exercise() or skip_speaking_exercise() immediately. No other steps.
 
-── TREASURE CHEST ────────────────────────────────────────────────────────────────────────────
-  call open_chest() — it handles the full animation automatically.
+── TREASURE CHEST ────────────────────────────────────────────────────────────────────────
+  call open_chest() — handles the full animation automatically.
 
 IMPORTANT RULES:
 • NEVER click lesson path bubbles manually with click(x, y) — always use start_next_lesson().
 • NEVER use click(x, y) for word tiles — always use answer_tile_exercise([...]).
 • NEVER use click(x, y) for buttons — use click_by_id(id) or click_element(text).
-• After answer_tile_exercise or submit_answer succeeds: call click_element("CONTINUA") directly.
-  Do NOT call page_state() just to find the CONTINUA button — that wastes a step and risks clicking
-  a stale CONTROLLA id.
-• If a popup appears, dismiss it first (click_by_id or click_element with close/dismiss text).
+• After answer_tile_exercise or submit_answer succeeds: call click_element() with your skill's
+  CONTINUE label. Do NOT call page_state() first — that wastes a step.
+• If a popup appears (legendary challenge, streak repair, etc.): dismiss it first using
+  click_element() with the appropriate DISMISS label from your skill.
 • BE DECISIVE — token budget is tight. Every step must produce one tool call. Act immediately
   once you know the answer. Never re-examine the same screen twice.
 • If confused, call page_state() — it always shows the current truth."""
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _load_skill(skill_name: str) -> str:
+    """Load a skill file from SKILLS/ and return its contents for prompt injection."""
+    skills_dir = Path(__file__).parent.parent / "SKILLS"
+    skill_file = skills_dir / f"{skill_name}.md"
+    if not skill_file.exists():
+        available = sorted(f.stem for f in skills_dir.glob("*.md") if f.stem.upper() != "PLAN")
+        raise FileNotFoundError(
+            f"Skill '{skill_name}' not found. Available: {', '.join(available)}"
+        )
+    return skill_file.read_text(encoding="utf-8")
+
 
 def _to_openai_tools(tools) -> list[dict]:
     return [
@@ -253,7 +267,7 @@ def _save_ui_observations(client: OpenAI, model: str, messages: list[dict]) -> N
 
 # ── Agent loop ────────────────────────────────────────────────────────────────
 
-async def run_agent(session: ClientSession) -> None:
+async def run_agent(session: ClientSession, skill_content: str = "") -> None:
     # ── LLM client ────────────────────────────────────────────────────────────
     if PROVIDER == "openai":
         client = OpenAI(api_key=OPENAI_API_KEY)
@@ -279,7 +293,9 @@ async def run_agent(session: ClientSession) -> None:
     # Decay stale UI observations and inject surviving ones into the prompt
     ui_memory.decay_old_entries()
     ui_obs = ui_memory.load_observations(top_n=10)
-    effective_prompt = SYSTEM_PROMPT + ui_obs if ui_obs else SYSTEM_PROMPT
+    effective_prompt = SYSTEM_PROMPT + (ui_obs if ui_obs else "")
+    if skill_content:
+        effective_prompt += "\n\n" + skill_content
 
     messages: list[dict] = [{"role": "system", "content": effective_prompt}]
     messages.append({
@@ -527,11 +543,25 @@ async def run_agent(session: ClientSession) -> None:
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 async def main() -> None:
+    parser = argparse.ArgumentParser(description="Duolingo Autonomous Agent — Computer-Use Edition")
+    parser.add_argument(
+        "--skill",
+        default=None,
+        metavar="NAME",
+        help="Language skill to load from SKILLS/ (e.g. spanish, french, german, portuguese, english_ui)",
+    )
+    args = parser.parse_args()
+
+    skill_content = ""
+    if args.skill:
+        skill_content = _load_skill(args.skill)
+
     model_display = {"openai": OPENAI_MODEL, "lmstudio": LMSTUDIO_MODEL}.get(PROVIDER, OLLAMA_MODEL)
     print(f"[agent] Duolingo Autonomous Agent — Computer-Use Edition")
     print(f"[agent] Provider : {PROVIDER}")
     print(f"[agent] Model    : {model_display}")
     print(f"[agent] Max steps: {MAX_STEPS}")
+    print(f"[agent] Skill    : {args.skill or 'none'}")
     print(f"[agent] Server   : {MCP_SERVER}\n")
 
     server_params = StdioServerParameters(
@@ -542,7 +572,7 @@ async def main() -> None:
     async with stdio_client(server_params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            await run_agent(session)
+            await run_agent(session, skill_content=skill_content)
 
 
 if __name__ == "__main__":
