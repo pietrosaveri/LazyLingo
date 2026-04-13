@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import schedule
+import notifier
 
 AGENT_SCRIPT = Path(__file__).parent / "agent.py"
 RUN_AT = "08:00"  # 24h time — change to your preferred daily time
@@ -29,6 +30,7 @@ def run_agent() -> None:
         print("[scheduler] Session completed successfully.")
     else:
         print(f"[scheduler] Session ended with exit code {result.returncode}.")
+        notifier.notify("crash", f"Scheduler: agent process exited with code {result.returncode}.")
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from openai import OpenAI
 import live_logger
+import notifier
 import ui_memory
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -274,6 +275,7 @@ async def run_agent(session: ClientSession) -> None:
     live_logger.clear()
     live_logger.log("tools_available", names=tool_names)
     live_logger.log("step", n=0, note="agent started")
+    notifier.notify("started")
 
     # ── Message history ───────────────────────────────────────────────────────
     # Decay stale UI observations and inject surviving ones into the prompt
@@ -471,6 +473,7 @@ async def run_agent(session: ClientSession) -> None:
             if result_text.strip() == "LESSON_COMPLETE":
                 print("\n[agent] ✓ Lesson complete — stopping.")
                 live_logger.log("step", n=step, note="lesson complete")
+                notifier.notify("success", f"Completed in {step} steps.")
                 _save_ui_observations(client, model, messages)
                 return
 
@@ -480,6 +483,7 @@ async def run_agent(session: ClientSession) -> None:
                 print("[agent]    listening exercises that cannot be skipped.")
                 print("[agent]    Please complete this lesson manually, then restart the bot.")
                 live_logger.log("step", n=step, note="listening lesson — human intervention needed")
+                notifier.notify("listening", "This lesson has listening exercises that cannot be skipped. Please complete it manually.")
                 return
 
             # Screenshots — store separately for image-message injection
@@ -522,6 +526,7 @@ async def run_agent(session: ClientSession) -> None:
 
     print("[agent] Max steps reached.")
     live_logger.log("step", n=step, note="max steps reached")
+    notifier.notify("max_steps", f"Lesson not finished after {MAX_STEPS} steps.")
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
@@ -546,4 +551,8 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except Exception as exc:
+        notifier.notify("crash", str(exc))
+        raise
