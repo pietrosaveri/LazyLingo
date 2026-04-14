@@ -47,26 +47,6 @@ const SESSION_DIR = path.join(__dirname, "session");
 
   console.log("Logged in! Current page:", page.url());
 
-  // ----------------------------------------------------------------
-  // YOUR BOT LOGIC GOES BELOW THIS LINE
-  // Examples of what you can do with Playwright:
-  //
-  //   // Click a button
-  //   await page.click('button[data-test="start-lesson"]');
-  //
-  //   // Wait for something to appear
-  //   await page.waitForSelector('.lesson-container');
-  //
-  //   // Type text
-  //   await page.fill('input[data-test="challenge-text-input"]', 'hello');
-  //
-  //   // Take a screenshot
-  //   await page.screenshot({ path: 'screenshot.png' });
-  //
-  //   // Pause for a moment (ms)
-  //   await page.waitForTimeout(2000);
-  // ----------------------------------------------------------------
-
   // Example: just print the page title and take a screenshot
   const title = await page.title();
   console.log("Page title:", title);

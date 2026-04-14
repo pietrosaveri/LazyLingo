@@ -19,7 +19,8 @@ node_modules/
 
 # Logs
 *.log
-longs.txt
+logs.txt
+python/agent_live.jsonl
 
 # OS
 .DS_Store
@@ -32,3 +33,4 @@ Thumbs.db
 *.swp
 *.swo
 python/.env
+

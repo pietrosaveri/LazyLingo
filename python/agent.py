@@ -30,11 +30,10 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from openai import OpenAI
 import live_logger
 import notifier
-import ui_memory
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
-PROVIDER          = os.getenv("PROVIDER",          "ollama")   # "ollama" | "openai" | "lmstudio"
+PROVIDER          = os.getenv("PROVIDER",          "ollama")   # "ollama" | "openai" | "lmstudio" | "openrouter"
 
 OLLAMA_BASE_URL   = os.getenv("OLLAMA_BASE_URL",   "http://localhost:11434/v1")
 OLLAMA_MODEL      = os.getenv("OLLAMA_MODEL",      "gemma4:31b-cloud")
@@ -45,6 +44,10 @@ OPENAI_MODEL      = os.getenv("OPENAI_MODEL",      "gpt-4o")
 
 LMSTUDIO_BASE_URL = os.getenv("LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
 LMSTUDIO_MODEL    = os.getenv("LMSTUDIO_MODEL",    "local-model")
+
+OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+OPENROUTER_API_KEY  = os.getenv("OPENROUTER_API_KEY",  "")
+OPENROUTER_MODEL    = os.getenv("OPENROUTER_MODEL",    "google/gemma-4-31b-it:free")
 
 MAX_STEPS         = int(os.getenv("MAX_STEPS",     "150"))
 MAX_IMAGES_IN_CTX = int(os.getenv("MAX_IMAGES",    "2"))    # keep only N most recent screenshots
@@ -192,66 +195,6 @@ def _trim_old_page_states(messages: list[dict], keep: int = 3) -> None:
         messages[idx]["content"] = "[page_state removed]"
 
 
-def _save_ui_observations(client: OpenAI, model: str, messages: list[dict]) -> None:
-    """Ask the LLM to summarise any new UI observations from this run and save them."""
-    try:
-        # Build a condensed summary of tool results from the conversation
-        summary_parts: list[str] = []
-        for m in messages:
-            if m.get("role") == "tool" and isinstance(m.get("content"), str):
-                content = m["content"]
-                if content != "[page_state removed]" and content != "[previous screenshot removed]":
-                    summary_parts.append(content[:300])
-
-        if not summary_parts:
-            return
-
-        extraction_prompt = (
-            "You are reviewing a Duolingo automation session. Based on the tool results below, "
-            "extract any useful UI observations for future runs. Output ONLY valid JSON — "
-            "no markdown, no explanation. Format:\n"
-            '{"observations": [{"context": "...", "finding": "..."}], '
-            '"failed": [{"context": "...", "approach": "...", "result": "...", "better_approach": "..."}]}\n'
-            "If nothing noteworthy, output: {\"observations\": [], \"failed\": []}\n\n"
-            "Tool results:\n" + "\n---\n".join(summary_parts[-20:])
-        )
-
-        resp = client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": extraction_prompt}],
-            temperature=0.0,
-            max_tokens=500,
-        )
-        raw = (resp.choices[0].message.content or "").strip()
-        if not raw:
-            return  # Model returned empty response — nothing to save
-        # Strip markdown fences if present
-        if raw.startswith("```"):
-            raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-        # If the model returned prose (not pure JSON), extract the {...} block
-        if not raw.startswith("{"):
-            m = re.search(r"\{.*\}", raw, re.DOTALL)
-            raw = m.group(0) if m else ""
-        if not raw:
-            return
-        data = json.loads(raw)
-
-        for obs in data.get("observations", []):
-            if obs.get("context") and obs.get("finding"):
-                ui_memory.write_observation(obs["context"], obs["finding"], confidence=1)
-
-        for fail in data.get("failed", []):
-            if fail.get("context") and fail.get("approach"):
-                ui_memory.write_failed_approach(
-                    fail["context"], fail["approach"],
-                    fail.get("result", ""), fail.get("better_approach", ""),
-                )
-
-        print("[agent] UI observations saved.")
-    except Exception as e:
-        print(f"[agent] Could not save UI observations: {e}")
-
-
 # ── Agent loop ────────────────────────────────────────────────────────────────
 
 async def run_agent(session: ClientSession) -> None:
@@ -262,6 +205,9 @@ async def run_agent(session: ClientSession) -> None:
     elif PROVIDER == "lmstudio":
         client = OpenAI(base_url=LMSTUDIO_BASE_URL, api_key="lm-studio")
         model  = LMSTUDIO_MODEL
+    elif PROVIDER == "openrouter":
+        client = OpenAI(base_url=OPENROUTER_BASE_URL, api_key=OPENROUTER_API_KEY)
+        model  = OPENROUTER_MODEL
     else:
         client = OpenAI(base_url=OLLAMA_BASE_URL, api_key=OLLAMA_API_KEY)
         model  = OLLAMA_MODEL
@@ -278,10 +224,7 @@ async def run_agent(session: ClientSession) -> None:
     notifier.notify("started")
 
     # ── Message history ───────────────────────────────────────────────────────
-    # Decay stale UI observations and inject surviving ones into the prompt
-    ui_memory.decay_old_entries()
-    ui_obs = ui_memory.load_observations(top_n=10)
-    effective_prompt = SYSTEM_PROMPT + ui_obs if ui_obs else SYSTEM_PROMPT
+    effective_prompt = SYSTEM_PROMPT
 
     messages: list[dict] = [{"role": "system", "content": effective_prompt}]
     messages.append({
@@ -474,7 +417,6 @@ async def run_agent(session: ClientSession) -> None:
                 print("\n[agent] ✓ Lesson complete — stopping.")
                 live_logger.log("step", n=step, note="lesson complete")
                 notifier.notify("success", f"Completed in {step} steps.")
-                _save_ui_observations(client, model, messages)
                 return
 
             # Listening lesson detected — human intervention required
