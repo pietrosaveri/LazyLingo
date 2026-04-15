@@ -14,6 +14,9 @@ import os
 import re
 from pathlib import Path
 
+from dotenv import load_dotenv
+load_dotenv(Path(__file__).parent / ".env")
+
 from mcp.server.fastmcp import FastMCP
 from playwright.async_api import async_playwright, BrowserContext, Page
 

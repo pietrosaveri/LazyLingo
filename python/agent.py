@@ -495,6 +495,7 @@ async def main() -> None:
 if __name__ == "__main__":
     try:
         asyncio.run(main())
-    except Exception as exc:
-        notifier.notify("crash", str(exc))
+    except BaseException as exc:
+        if not isinstance(exc, KeyboardInterrupt):
+            notifier.notify("crash", str(exc))
         raise
