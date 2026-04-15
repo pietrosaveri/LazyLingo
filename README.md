@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="LazyLingoLogo.png" alt="LazyLingo Logo" width="320"/>
+  <img src="imgs/LazyLingoLogo.png" alt="LazyLingo Logo" width="320"/>
 </p>
 
 <h1 align="center">LazyLingo</h1>
@@ -184,6 +184,71 @@ If `DISCORD_WEBHOOK_URL` is empty or not set, the notifier is a silent no-op —
 
 ---
 
+## ⚡ Shortcut
+
+### `run_agent.sh` — the smart launcher
+
+Instead of running `python python/agent.py` directly, you can use `run_agent.sh` as a wrapper that handles the full Ollama lifecycle for you:
+
+```bash
+bash run_agent.sh
+```
+
+What it does:
+
+1. **Checks whether Ollama is already running** — if not, it starts `ollama serve` in the background and waits for it to initialise.
+2. **Clears `agent_logs.txt`** before each run, then pipes all agent output into it unbuffered so you can follow the session live in a second terminal:
+   ```bash
+   tail -f agent_logs.txt
+   ```
+3. **Runs `python/agent.py`** and captures its exit code.
+4. **Stops Ollama when the agent finishes** — but only if the script was the one that started it, so it never kills an Ollama instance you were already using.
+
+### Reading `agent_logs.txt`
+
+`agent_logs.txt` is overwritten on every run. Each entry shows the step number, the MCP tool the agent called, its arguments, and the result the server returned:
+
+```
+[agent] → page_state({})
+[agent] ← page_state: URL: https://www.duolingo.com/lesson
+  Page text: Scrivi in spagnolo ...
+
+[agent] → answer_tile_exercise({"words": ["Me", "baño", "antes", "de", "la", "cena"]})
+[agent] ← answer_tile_exercise: ok: 'Me'
+  ok: 'baño'
+  ...
+  submitted (CONTROLLA)
+```
+
+This is your ground truth for debugging — if the agent makes a wrong move, the log tells you exactly which tool call caused it.
+
+> **Tip — headless mode:** Set `HEADLESS=true` in `python/.env` to run Chrome invisibly in the background. This is ideal for scheduled or unattended runs. Leave it as `false` (the default) to watch the agent control the browser in real time — useful during setup and debugging.
+
+### One-click macOS Shortcut
+
+If you want to trigger the agent from anywhere on your Mac — Spotlight, the menu bar, or even your phone via iCloud — wrap `run_agent.sh` in a macOS Shortcut:
+
+<p align="center">
+  <img src="imgs/shortcut.png" alt="LazyLingo shortcut in the Shortcuts app" width="640"/>
+</p>
+
+1. Open the **Shortcuts** app and click **+** to create a new shortcut.
+2. Search for **Run Shell Script** in the action library and drag it in.
+3. Set the command to the absolute path of the script:
+   ```
+   bash /path/to/dualingo/run_agent.sh
+   ```
+4. Set **Shell** to `zsh`, **Input** to `None`, and **Pass Input** to `to stdin`.
+5. Name the shortcut (e.g. *LazyLingo*) and optionally pin it to the **Menu Bar** for one-click access.
+
+<p align="center">
+  <img src="imgs/shortcut_detail.png" alt="LazyLingo shortcut detail" width="640"/>
+</p>
+
+Once created, triggering the shortcut is equivalent to running `bash run_agent.sh` in a terminal — Ollama starts if needed, the agent runs, and everything is logged to `agent_logs.txt`.
+
+---
+
 ## 🔌 The MCP Server
 
 `mcp_server.py` is a [FastMCP](https://github.com/jlowin/fastmcp) server that exposes a browser as a set of AI-callable tools. The agent connects to it via stdio — exactly how Cursor, Claude Desktop, and other MCP-compatible clients do.
@@ -220,7 +285,7 @@ All configuration is done via `python/.env`. See `python/.env.example` for the f
 | Variable | Default | Description |
 |---|---|---|
 | `PROVIDER` | `ollama` | LLM provider: `ollama`, `openai`, `lmstudio`, `openrouter` |
-| `HEADLESS` | `false` | Run Chrome headlessly (`true`/`false`) |
+| `HEADLESS` | `false` | Run Chrome headlessly (`true`/`false`). Set to `true` for unattended/scheduled runs (no visible browser window). Set to `false` to watch the agent control the browser live — useful for setup and debugging. |
 | `SCREENSHOT_SETTLE_SECONDS` | `2.0` | Wait time after navigation before taking a screenshot |
 | `DISCORD_WEBHOOK_URL` | _(empty)_ | Discord webhook for lesson outcome notifications |
 
