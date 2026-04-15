@@ -236,7 +236,7 @@ If you want to trigger the agent from anywhere on your Mac — Spotlight, the me
 2. Search for **Run Shell Script** in the action library and drag it in.
 3. Set the command to the absolute path of the script:
    ```
-   bash /path/to/dualingo/run_agent.sh
+   bash /path/to/LazyLingo/run_agent.sh
    ```
 4. Set **Shell** to `zsh`, **Input** to `None`, and **Pass Input** to `to stdin`.
 5. Name the shortcut (e.g. *LazyLingo*) and optionally pin it to the **Menu Bar** for one-click access.
