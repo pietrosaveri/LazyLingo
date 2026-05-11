@@ -481,9 +481,13 @@ async def main() -> None:
     print(f"[agent] Max steps: {MAX_STEPS}")
     print(f"[agent] Server   : {MCP_SERVER}\n")
 
+    # MCP stdio_client uses a minimal default env (HOME, PATH, …) unless `env` is set.
+    # That omits DISPLAY / XAUTHORITY, so headed Playwright in mcp_server.py exits with
+    # "launched a headed browser without having a XServer running" on Linux (e.g. SSH + VNC).
     server_params = StdioServerParameters(
         command=sys.executable,
         args=[str(MCP_SERVER)],
+        env=dict(os.environ),
     )
 
     async with stdio_client(server_params) as (read, write):
