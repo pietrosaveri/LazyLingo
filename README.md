@@ -35,13 +35,13 @@ It works with any provider: Ollama, OpenAI, LM Studio, or OpenRouter — just se
 │                     agent.py                        │
 │   ┌─────────────────────────────────────────────┐   │
 │   │        LLM (any supported provider)         │   │
-│   │   sees screenshot → reasons → calls tool    │   │
+│   │   autopilot  ·  LLM for anything unusual    │   │
 │   └──────────────────┬──────────────────────────┘   │
 │                      │ MCP tool calls               │
 │   ┌──────────────────▼──────────────────────────┐   │
 │   │              mcp_server.py                  │   │
-│   │     screenshot · click · type · scroll      │   │
-│   │     start_next_lesson · answer_tiles · …    │   │
+│   │   start_lesson · get_exercise · answer      │   │
+│   │   skip_exercise · done · (fallbacks)        │   │
 │   └──────────────────┬──────────────────────────┘   │
 │                      │ Playwright                   │
 └──────────────────────┼──────────────────────────────┘
@@ -50,15 +50,19 @@ It works with any provider: Ollama, OpenAI, LM Studio, or OpenRouter — just se
                   (Duolingo.com)
 ```
 
-The agent loop:
+How a lesson runs:
 
-1. **Observe** — call `screenshot()` / `page_state()` to see what's on screen
-2. **Reason** — the LLM thinks about which exercise type it's facing
-3. **Act** — call an MCP tool (`answer_tile_exercise`, `type_text`, `click_by_id`, …)
-4. **Verify** — confirm the UI updated before moving on
-5. **Repeat** — until `done()` is called after the lesson completes
+1. **`start_lesson()`** finds the current node on the path (the one with the *INIZIA/START* tooltip) and opens it.
+2. Every tool returns a **parsed description of the next screen**: exercise type, prompt, word bank / options / inputs,
+   and **APP DATA**, Duolingo's own answer key, read from the exercise's React props (with captured lesson JSON as a fallback).
+3. **`answer(...)`** fills in tiles / text / choice / pairs, presses CHECK, reads the verdict, presses CONTINUE and returns the next exercise.
+   That's one call per exercise.
+4. Narration, intro, reward, streak, quest and "no thanks" screens are clicked through automatically.
+5. With `AUTOPILOT=true` (default) the agent runs the answer-key call directly; the LLM is only asked about screens without one
+   (unknown exercise types, unexpected popups). With `AUTOPILOT=false` the LLM decides every step, with the answer key in view.
 
-Zero hardcoded exercise logic. The intelligence lives entirely in the model.
+Supported: regular lessons, practice, unit reviews, **stories** and **Duo Radio**. Speaking exercises are skipped with Duolingo's own
+"can't speak now" button. Gems are never spent: Legendary, refills, Super/free-trial and purchase buttons are blocked at the tool level.
 
 ---
 
@@ -206,18 +210,17 @@ What it does:
 
 ### Reading `agent_logs.txt`
 
-`agent_logs.txt` is overwritten on every run. Each entry shows the step number, the MCP tool the agent called, its arguments, and the result the server returned:
+`agent_logs.txt` is overwritten on every run. Each entry shows the MCP tool that was called (`⚙ auto` = autopilot, `→` = LLM decision), its arguments, and the result the server returned:
 
 ```
-[agent] → page_state({})
-[agent] ← page_state: URL: https://www.duolingo.com/lesson
-  Page text: Scrivi in spagnolo ...
+[agent] ⚙ auto answer({"tiles": ["Oye", "el", "almuerzo", "está", "listo"]})
+[agent] ← RESULT: CORRECT ✓  (Ottimo lavoro!)
 
-[agent] → answer_tile_exercise({"words": ["Me", "baño", "antes", "de", "la", "cena"]})
-[agent] ← answer_tile_exercise: ok: 'Me'
-  ok: 'baño'
-  ...
-  submitted (CONTROLLA)
+SCREEN: lesson exercise #3  type=translate
+INSTRUCTION: Scrivi in spagnolo
+PROMPT: Il mio libro non è qui!
+WORD BANK: está | libro | no | quiere | Mi | aquí | tú | pasaporte
+APP DATA (Duolingo's own answer key): answer(tiles=["Mi", "libro", "no", "está", "aquí"])
 ```
 
 This is your ground truth for debugging — if the agent makes a wrong move, the log tells you exactly which tool call caused it.
@@ -255,26 +258,17 @@ Once created, triggering the shortcut is equivalent to running `bash run_agent.s
 
 | Tool | What it does |
 |------|--------------|
-| `screenshot()` | Capture the current screen as a base64-encoded PNG |
-| `page_state()` | Return all visible UI elements with integer IDs and coordinates |
-| `click_by_id(element_id)` | Click a UI element by its ID from the last `page_state()` call |
-| `click(x, y)` | Click at absolute screen coordinates |
-| `click_element(text)` | Click the first visible element matching the given text |
-| `start_next_lesson()` | Intelligently start the next available lesson on `/learn` |
-| `answer_tile_exercise(words)` | Place word tiles in order and submit in one atomic call |
-| `click_word_tile(word)` | Click a single word tile from the bottom word bank |
-| `clear_answer()` | Remove all placed tiles and return them to the word bank |
-| `type_text(text)` | Clear the active input field and type the given text |
-| `press_key(key)` | Send a keyboard key press (e.g. `Enter`, `Space`, `Escape`) |
-| `submit_answer()` | Click CONTROLLA / CHECK (falls back to Enter) |
-| `skip_audio_exercise()` | Skip a listening exercise |
-| `skip_speaking_exercise()` | Skip a microphone exercise |
-| `open_chest()` | Handle the treasure chest reward sequence on the learning path |
-| `scroll(direction, pixels)` | Scroll the page up or down |
-| `verify(expected_text)` | Assert that a given text string appears in the DOM |
-| `done()` | Signal lesson completion and close the browser |
+| `start_lesson()` | Open the current lesson on `/learn` (lesson, practice, story, radio, review) and return its first exercise |
+| `get_exercise()` | Describe the current screen (auto-advances narration / reward / offer screens), including the APP DATA answer key |
+| `answer(tiles \| text \| choice \| choices \| pairs)` | Fill in the answer, CHECK, read the verdict, CONTINUE; returns the next screen |
+| `skip_exercise()` | Skip a speaking / listening exercise via Duolingo's own skip button |
+| `screenshot()` | Capture the viewport as PNG (fallback for unexpected screens) |
+| `click_text(text)` | Click a visible button by text (fallback). Refuses gem / Super / Legendary actions |
+| `press_key(key)` | Send a key press (fallback) |
+| `abort(reason)` | Give up cleanly (e.g. out of hearts) |
+| `done()` | Finish the run once back on `/learn` and close the browser |
 
-The MCP server is **reusable** — you can point any MCP-compatible agent at it to automate any website, not just Duolingo.
+Any MCP-compatible client (Claude Desktop, Cursor, …) can drive Duolingo through this server.
 
 ---
 
@@ -287,6 +281,10 @@ All configuration is done via `python/.env`. See `python/.env.example` for the f
 | `PROVIDER` | `ollama` | LLM provider: `ollama`, `openai`, `lmstudio`, `openrouter` |
 | `HEADLESS` | `false` | Run Chrome headlessly (`true`/`false`). Set to `true` for unattended/scheduled runs (no visible browser window). Set to `false` to watch the agent control the browser live — useful for setup and debugging. |
 | `SCREENSHOT_SETTLE_SECONDS` | `2.0` | Wait time after navigation before taking a screenshot |
+| `AUTOPILOT` | `true` | Run Duolingo's answer key directly; only ask the LLM about screens without one |
+| `LESSONS_PER_RUN` | `1` | Lessons to complete per run |
+| `MAX_STEPS` | `120` | Safety cap on total tool calls |
+| `DEBUG` | _(off)_ | `1` = log every screen transition the server sees (data-test elements, tokens, buttons) to `agent_logs.txt` |
 | `DISCORD_WEBHOOK_URL` | _(empty)_ | Discord webhook for lesson outcome notifications |
 
 ---

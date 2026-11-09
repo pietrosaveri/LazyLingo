@@ -26,6 +26,7 @@ _EVENTS = {
     "listening":  {"emoji": "🎧", "color": 0xFEE75C, "title": "Human intervention needed"},
     "max_steps":  {"emoji": "⚠️",  "color": 0xED4245, "title": "Max steps reached"},
     "crash":      {"emoji": "💥", "color": 0xED4245, "title": "Agent crashed"},
+    "aborted":    {"emoji": "🛑", "color": 0xFEE75C, "title": "Agent stopped — needs a look"},
     "started":    {"emoji": "🚀", "color": 0x5865F2, "title": "Session started"},
 }
 
