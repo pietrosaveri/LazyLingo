@@ -233,6 +233,10 @@ JS_ACTIVE_NODE = r"""
     if (d < bd) { bd = d; best = n; }
   }
   if (!best) return { error: 'tooltip found but no lesson node under it' };
+  // Mark the exact element: Duolingo re-renders the path after load, so an index
+  // into a re-queried node list can point at a different node.
+  document.querySelectorAll('[data-lazylingo-target]').forEach(e => e.removeAttribute('data-lazylingo-target'));
+  (best.querySelector('button') || best).setAttribute('data-lazylingo-target', '1');
   (best.querySelector('button') || best).scrollIntoView({ block: 'center' });
   const dt = best.getAttribute('data-test');
   return { index: nodes.indexOf(best), kind: (dt.match(/skill-path-level-([a-z_]+)$/) || [])[1] || dt,
@@ -429,6 +433,21 @@ async def _dismiss_learn_popups(page: Page) -> int:
         n += 1
         await page.wait_for_timeout(700)
     return n
+
+
+async def _wait_path_settled(page: Page, max_ms: int = 6000) -> None:
+    """Wait until the learning path stops re-rendering/auto-scrolling
+    (node count, page height and scroll position unchanged for ~750ms)."""
+    probe = """() => [document.querySelectorAll('[data-test^="skill-path-level-"]').length,
+                      document.documentElement.scrollHeight, Math.round(scrollY)].join('|')"""
+    last, stable = None, 0
+    for _ in range(max_ms // 250):
+        cur = await page.evaluate(probe)
+        stable = stable + 1 if cur == last else 0
+        if stable >= 3:
+            return
+        last = cur
+        await page.wait_for_timeout(250)
 
 
 _CONTINUE_TEXTS = ["CONTINUA", "CONTINUE", "AVANTI", "CONTINUAR", "NEXT"]
@@ -834,18 +853,23 @@ async def start_lesson() -> str:
             await page.keyboard.press("Escape")
             await _dismiss_learn_popups(page)
             await page.wait_for_timeout(1500)
+        await _wait_path_settled(page)
         node = await page.evaluate(JS_ACTIVE_NODE)
         if node.get("error"):
             return f"error: {node['error']}. Use screenshot() to look at the path."
         await page.wait_for_timeout(500)
 
-        nodes = await page.query_selector_all('[data-test=skill-path] [data-test^="skill-path-level-"]:not([data-test*="locked"])')
-        target = nodes[node["index"]]
-        btn = await target.query_selector("button") or target
+        btn = await page.query_selector("[data-lazylingo-target]")
+        if not btn:
+            _debug("start_lesson: marked node vanished (path re-rendered), retrying")
+            continue
         try:
             await btn.click(timeout=3000)
         except Exception:
-            await btn.evaluate("e => e.click()")
+            try:
+                await btn.evaluate("e => e.click()")
+            except Exception:
+                continue                  # detached by a re-render → next attempt
 
         # The node popup's start button: data-test "skill-path-state-active ..." (lessons,
         # practice); fall back to any "... +N XP" button that isn't Legendary/gems.

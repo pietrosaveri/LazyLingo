@@ -244,6 +244,9 @@ async def run_agent(session: ClientSession) -> None:
             except Exception as e:
                 print(f"[agent] LLM error: {e}")
                 live_logger.log("error", text=f"LLM error: {e}")
+                # Auth / billing / unknown-model errors won't fix themselves by retrying.
+                if getattr(e, "status_code", None) in (400, 401, 402, 403, 404):
+                    raise Stop(f"aborted:LLM provider error {e.status_code}: {e}")
                 await asyncio.sleep(2)
                 if state["llm_calls"] > MAX_STEPS:
                     raise Stop("max_steps")
