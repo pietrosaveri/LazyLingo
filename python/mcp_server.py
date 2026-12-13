@@ -128,12 +128,17 @@ async def get_page() -> Page:
 
 # ── Browser-side helpers (JS) ─────────────────────────────────────────────────
 
+# Tap tokens. Single words: data-test="<word>-challenge-tap-token". Multi-word
+# tokens get space-separated data-test values ("giorno-challenge-tap-token ogni"
+# for "ogni giorno"), which an ends-with selector alone misses.
+TAP_SEL = '[data-test$="challenge-tap-token"], [data-test*="-challenge-tap-token "]'
+
 # Walk up the React fiber tree from an exercise element and return the first
 # prop object that looks like a challenge (has a type + an answer-key field).
 JS_CHALLENGE = r"""
 () => {
   const anchors = ['[data-test^="challenge challenge-"]', '[data-test="challenge-choice"]',
-                   '[data-test$="challenge-tap-token"]', '[data-test="stories-choice"]'];
+                   '__TAP__', '[data-test="stories-choice"]'];
   const KEYS = ['correctIndex','correctIndices','correctTokens','correctSolutions',
                 'correctAnswerIndex','isTrue','pairs','phraseOrder','displayTokens'];
   const DROP = new Set(['grader','tts','slowTts','metadata','challengeResponseTrackingProperties',
@@ -162,7 +167,7 @@ JS_CHALLENGE = r"""
   }
   return null;
 }
-"""
+""".replace("__TAP__", TAP_SEL)
 
 # Compact, structured description of what is on screen.
 JS_SCREEN = r"""
@@ -182,7 +187,7 @@ JS_SCREEN = r"""
   s.bank = bank ? Array.from(bank.querySelectorAll('button')).filter(b => vis(b) && enabled(b)).map(lbl) : null;
   s.choices = all('[data-test=challenge-choice]').map(b => lbl(b) || '[icon]');
   s.storyChoices = all('[data-test=stories-choice]').filter(enabled).map(b => txt(b.parentElement));
-  s.tokens = all('[data-test$="challenge-tap-token"]').filter(b => !(bank && bank.contains(b)) && enabled(b)).map(b => lbl(b) || '[audio]');
+  s.tokens = all('__TAP__').filter(b => !(bank && bank.contains(b)) && enabled(b)).map(b => lbl(b) || '[audio]');
   s.inputs = ch ? all('textarea, input[type=text], input:not([type])', ch).length : 0;
   const nx = one('[data-test=player-next]');
   s.next = nx ? { text: txt(nx), enabled: enabled(nx) } : null;
@@ -198,14 +203,14 @@ JS_SCREEN = r"""
   s.text = (ch ? lines(ch) : lines(document.body)).join(' / ').slice(0, 500);
   s.tail = lines(document.body).slice(-25).join(' / ').slice(-1500);
   s.skillPath = !!document.querySelector('[data-test=skill-path]');
-  const t0 = document.querySelector('[data-test$="challenge-tap-token"]');
+  const t0 = document.querySelector('__TAP__');
   s.tokDebug = t0 ? t0.outerHTML.slice(0, 400) : '';
   s.dts = [...new Set(all('[data-test]').map(e => e.getAttribute('data-test')))].slice(0, 40);
   s.buttons = all('button, a[href], [role=button]').map(b => ({ t: txt(b).slice(0, 50), d: b.getAttribute('data-test') || '' }))
                 .filter(b => b.t && !/^(RIFIUTA TUTTO|ACCETTA COOKIE)$/.test(b.t)).slice(0, 25);
   return s;
 }
-"""
+""".replace("__TAP__", TAP_SEL)
 
 JS_SIG = r"""
 () => { const ch = document.querySelector('[data-test^="challenge challenge-"]');
@@ -256,8 +261,8 @@ JS_TAP_TILES = r"""
   const norm3 = x => norm2(x).replace(/[.,!?¿¡;:"'«»]/g, '').trim();
   let root = document;
   if (scope === 'bank') root = document.querySelector('[data-test=word-bank]') || document;
-  const pool = Array.from(root.querySelectorAll('[data-test$="challenge-tap-token"], button'))
-      .filter(b => vis(b) && enabled(b) && (b.matches('[data-test$="challenge-tap-token"]') || scope === 'bank'));
+  const pool = Array.from(root.querySelectorAll('__TAP__, button'))
+      .filter(b => vis(b) && enabled(b) && (b.matches('__TAP__') || scope === 'bank'));
   const used = new Set(); const out = [];
   for (const w of words) {
     let hit = null;
@@ -270,7 +275,7 @@ JS_TAP_TILES = r"""
   }
   return out;
 }
-"""
+""".replace("__TAP__", TAP_SEL)
 
 # Remove tiles already placed in the answer area (outside the word bank).
 JS_CLEAR_PLACED = r"""
@@ -278,31 +283,36 @@ JS_CLEAR_PLACED = r"""
   const ch = document.querySelector('[data-test^="challenge challenge-"]');
   const bank = document.querySelector('[data-test=word-bank]');
   if (!ch || !bank) return 0;
-  const placed = Array.from(ch.querySelectorAll('[data-test$="challenge-tap-token"]'))
+  const placed = Array.from(ch.querySelectorAll('__TAP__'))
       .filter(b => !bank.contains(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true'
                    && b.getBoundingClientRect().width > 0);
   placed.reverse().forEach(b => b.click());
   return placed.length;
 }
-"""
+""".replace("__TAP__", TAP_SEL)
 
 # Click one side of a match pair. Audio tokens have no label; their data-test
-# carries the partner word ("<translation>-challenge-tap-token").
+# carries the partner word ("<translation>-challenge-tap-token"; multi-word:
+# "<w2>-challenge-tap-token <w1>").
 JS_TAP_PAIR_ITEM = r"""
 ([word, partner]) => {
   const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const enabled = e => !e.disabled && e.getAttribute('aria-disabled') !== 'true';
   const lbl = e => (e.innerText || '').split('\n').map(x => x.trim()).filter(x => x && !/^\d+$/.test(x)).join(' ');
-  const key = e => (e.getAttribute('data-test') || '').replace(/-challenge-tap-token$/, '');
   const n = x => (x || '').normalize('NFC').trim().toLowerCase();
-  const toks = Array.from(document.querySelectorAll('[data-test$="challenge-tap-token"]')).filter(b => vis(b) && enabled(b));
+  // Multi-word tokens get e.g. "giorno-challenge-tap-token ogni" (words sorted,
+  // suffix on one of them), so compare as sorted word lists.
+  const words = x => n(x).split(/\s+/).filter(Boolean).sort().join(' ');
+  const key = e => words((e.getAttribute('data-test') || '').split(/\s+/)
+                        .map(p => p.replace(/-?challenge-tap-token$/, '')).join(' '));
+  const toks = Array.from(document.querySelectorAll('__TAP__')).filter(b => vis(b) && enabled(b));
   let hit = toks.find(b => n(lbl(b)) === n(word))
-         || toks.find(b => !lbl(b) && (n(key(b)) === n(word) || n(key(b)) === n(partner)));
+         || toks.find(b => !lbl(b) && (key(b) === words(word) || key(b) === words(partner)));
   if (!hit) return false;
   hit.click();
   return true;
 }
-"""
+""".replace("__TAP__", TAP_SEL)
 
 
 # ── Python helpers ────────────────────────────────────────────────────────────
